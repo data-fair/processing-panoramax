@@ -3,7 +3,7 @@ import { createWriteStream } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
 import type { SourcePhotoLine } from './diff.ts'
 
-// référents géographiques reconnus dans le schéma d'un jeu de données data-fair
+// geographic concepts recognized in a data-fair dataset schema
 export const DIGITAL_DOCUMENT_REF = 'http://schema.org/DigitalDocument'
 export const GEOMETRY_REF = 'https://purl.org/geojson/vocab#geometry'
 export const LATITUDE_REF = 'http://schema.org/latitude'
@@ -11,6 +11,8 @@ export const LONGITUDE_REF = 'http://schema.org/longitude'
 export const WGS84_LAT_REF = 'http://www.w3.org/2003/01/geo/wgs84_pos#lat'
 export const WGS84_LON_REF = 'http://www.w3.org/2003/01/geo/wgs84_pos#long'
 export const LAT_LON_REF = 'http://www.w3.org/2003/01/geo/wgs84_pos#lat_long'
+
+const DOWNLOAD_TIMEOUT = 120000
 
 export interface SourceFields {
   attachment: string
@@ -30,7 +32,7 @@ export const getDataset = async (axios: AxiosInstance, id: string): Promise<any>
   }
 }
 
-/** Détecte les colonnes utiles du jeu source à partir de son schéma. */
+/** Detect the useful columns of the source dataset from its schema. */
 export const findSourceFields = (dataset: any, config: { photoField?: string, dateField?: string }): SourceFields => {
   const schema: any[] = dataset.schema ?? []
   const attachment: string | undefined = config.photoField ||
@@ -46,10 +48,12 @@ export const findSourceFields = (dataset: any, config: { photoField?: string, da
     throw new Error('aucune colonne géographique (géométrie GeoJSON ou latitude/longitude) trouvée dans le schéma du jeu source')
   }
 
-  return { attachment, geometry, lat, lon, latLon, date: config.dateField }
+  if (config.dateField && !schema.some(f => f.key === config.dateField)) throw new Error(`la colonne date "${config.dateField}" n'existe pas dans le schéma du jeu source`)
+
+  return { attachment, geometry, lat, lon, latLon, date: config.dateField || undefined }
 }
 
-/** Lit toutes les lignes du jeu source, page après page. */
+/** Read every line of the source dataset, page by page. */
 export const readSourceLines = async (axios: AxiosInstance, datasetId: string, fields: SourceFields): Promise<SourcePhotoLine[]> => {
   const select = ['_id', fields.attachment, fields.geometry, fields.geometry ? '_geoshape' : undefined, fields.lat, fields.lon, fields.latLon, fields.date]
     .filter((key): key is string => !!key)
@@ -119,12 +123,20 @@ const extractDate = (value: unknown): string | undefined => {
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString()
 }
 
-export const attachmentUrl = (datasetId: string, photoRef: string): string =>
-  /^https?:\/\//.test(photoRef)
-    ? photoRef
-    : `api/v1/datasets/${datasetId}/attachments/${photoRef.split('/').map(encodeURIComponent).join('/')}`
+/**
+ * URL of an attachment of the source dataset. The value is written by the dataset's contributors:
+ * an absolute URL or a `.`/`..` segment would make the worker fetch (with its API key) and publish
+ * something else than an attachment of this dataset.
+ */
+export const attachmentUrl = (datasetId: string, photoRef: string): string => {
+  const segments = photoRef.split('/')
+  if (/^[a-z][a-z0-9+.-]*:/i.test(photoRef) || segments.some(segment => segment === '' || segment === '.' || segment === '..')) {
+    throw new Error(`référence de pièce jointe invalide "${photoRef}"`)
+  }
+  return `api/v1/datasets/${datasetId}/attachments/${segments.map(encodeURIComponent).join('/')}`
+}
 
 export const downloadAttachment = async (axios: AxiosInstance, datasetId: string, photoRef: string, destPath: string): Promise<void> => {
-  const res = await axios.get(attachmentUrl(datasetId, photoRef), { responseType: 'stream' })
+  const res = await axios.get(attachmentUrl(datasetId, photoRef), { responseType: 'stream', timeout: DOWNLOAD_TIMEOUT })
   await pipeline(res.data, createWriteStream(destPath))
 }

@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { rm } from 'node:fs/promises'
 import type { ProcessingContext } from '@data-fair/lib-common-types/processings.js'
 import type { ProcessingConfig } from '#types/processingConfig/index.ts'
 import { PanoramaxClient, type UploadSet } from './panoramax.ts'
@@ -9,6 +10,8 @@ import { createCompanion, getCompanion, readMapping, writeMapping, type MappingA
 
 const UPLOAD_SET_POLL_INTERVAL = 5000
 const UPLOAD_SET_POLL_ATTEMPTS = 120
+// above this many photos, deleting more than half of the published ones needs an explicit opt-in
+const MASS_DELETION_MIN = 10
 
 let shouldBeStopped = false
 
@@ -33,8 +36,8 @@ const pictureIdFor = (sourceDatasetId: string, line: SyncLine): string =>
 export const run = async (context: ProcessingContext<ProcessingConfig>): Promise<void> => {
   const { processingConfig, secrets, axios, log, processingId } = context
   shouldBeStopped = false
-  // ponytail: pas de verrou entre exécutions concurrentes ; les identifiants Panoramax
-  // déterministes évitent les doublons, ajouter un verrou si la cadence augmente
+  // ponytail: no lock between concurrent runs; deterministic Panoramax ids
+  // prevent duplicates, add a lock if runs get more frequent
 
   const panoramaxUrl = processingConfig.panoramaxUrl?.trim()
   if (!panoramaxUrl) throw new Error("URL de l'instance Panoramax manquante, enregistrez la configuration avant d'exécuter le traitement.")
@@ -43,7 +46,7 @@ export const run = async (context: ProcessingContext<ProcessingConfig>): Promise
   const sourceDatasetId = processingConfig.sourceDataset?.id
   if (!sourceDatasetId) throw new Error('Jeu de données source manquant, enregistrez la configuration avant d\'exécuter le traitement.')
 
-  const client = new PanoramaxClient(axios, panoramaxUrl, token)
+  const client = new PanoramaxClient(axios, panoramaxUrl, token, log)
 
   await log.step('Vérification du jeu de données source')
   const sourceDataset = await getDataset(axios, sourceDatasetId)
@@ -61,6 +64,13 @@ export const run = async (context: ProcessingContext<ProcessingConfig>): Promise
   await log.info(`${sourceLines.length} ligne(s) source, ${diff.toUpload.length} à envoyer, ${diff.toPatch.length} à mettre à jour, ${diff.toDelete.length} à supprimer, ${diff.unchanged} inchangée(s)`)
   if (diff.skipped) await log.warning(`${diff.skipped} photo(s) ignorée(s) faute de position exploitable`)
 
+  // an empty or misread source (wrong photo column, other dataset...) would unpublish every photo
+  const published = mapping.filter(row => row.panoramaItemId).length
+  const toUnpublish = diff.toDelete.filter(row => row.panoramaItemId).length
+  if (toUnpublish > MASS_DELETION_MIN && toUnpublish * 2 > published && !processingConfig.allowMassDeletion) {
+    throw new Error(`${toUnpublish} photo(s) sur ${published} seraient supprimées de Panoramax : vérifiez le jeu source et la colonne photo, ou activez « Autoriser les suppressions massives » pour confirmer`)
+  }
+
   if (isStopped()) return await stopped(log)
 
   const results = new Map<string, SyncResult>()
@@ -72,26 +82,29 @@ export const run = async (context: ProcessingContext<ProcessingConfig>): Promise
     previousByLine.set(item.line.lineId, item.mapping)
   }
 
-  if (diff.toUpload.length) {
-    await uploadPhotos(context, client, diff.toUpload, results)
-  }
-
-  if (isStopped()) return await stopped(log)
-
-  if (diff.toPatch.length) {
-    await log.step(`Mise à jour de la position de ${diff.toPatch.length} photo(s)`)
-    await patchPhotos(context, client, diff.toPatch, results)
-  }
-
-  if (isStopped()) return await stopped(log)
-
   const deletedIds: string[] = []
-  if (diff.toDelete.length) {
-    await log.step(`Suppression de ${diff.toDelete.length} photo(s)`)
-    await deletePhotos(context, client, diff.toDelete, deletedIds)
-  }
+  try {
+    if (diff.toUpload.length) {
+      await uploadPhotos(context, client, diff.toUpload, results)
+    }
 
-  await persistMapping(axios, companion.id, diff.toUpload, diff.toPatch, previousByLine, results, deletedIds, log)
+    if (isStopped()) return await stopped(log)
+
+    if (diff.toPatch.length) {
+      await log.step(`Mise à jour de la position de ${diff.toPatch.length} photo(s)`)
+      await patchPhotos(context, client, diff.toPatch, results)
+    }
+
+    if (isStopped()) return await stopped(log)
+
+    if (diff.toDelete.length) {
+      await log.step(`Suppression de ${diff.toDelete.length} photo(s)`)
+      await deletePhotos(context, client, diff.toDelete, deletedIds)
+    }
+  } finally {
+    // record what was done even on stop or error, the next run starts from there
+    await persistMapping(axios, companion.id, diff.toUpload, diff.toPatch, previousByLine, results, deletedIds, log)
+  }
 
   const ready = [...results.values()].filter(result => result.status === 'ready').length
   const failed = results.size - ready
@@ -107,7 +120,7 @@ const stopped = async (log: ProcessingContext<ProcessingConfig>['log']): Promise
 const ensureCompanion = async (context: ProcessingContext<ProcessingConfig>, sourceDatasetId: string, processingId: string): Promise<any> => {
   const { processingConfig, axios, log, patchConfig } = context
   if (processingConfig.datasetMode === 'update') {
-    const dataset = await getCompanion(axios, processingConfig.dataset.id)
+    const dataset = await getCompanion(axios, processingConfig.dataset.id, sourceDatasetId)
     await log.info(`jeu de suivi existant "${dataset.title}" (${dataset.id})`)
     return dataset
   }
@@ -140,16 +153,18 @@ const uploadPhotos = async (
   await log.info(`lot d'envoi ${uploadSetId} créé pour ${items.length} photo(s)`)
 
   let complete = false
+  let sent = 0
   try {
-    let sent = 0
+    let done = 0
+    await log.task('Photos téléversées')
     for (const item of items) {
       if (isStopped()) return
       const { line } = item
+      const pictureId = pictureIdFor(sourceDatasetId, line)
+      const filePath = path.join(tmpDir, `${pictureId}.jpg`)
       try {
-        const pictureId = pictureIdFor(sourceDatasetId, line)
-        const filePath = path.join(tmpDir, `${pictureId}.jpg`)
         await downloadAttachment(axios, sourceDatasetId, line.photoRef, filePath)
-        await client.addFile(uploadSetId, {
+        const outcome = await client.addFile(uploadSetId, {
           path: filePath,
           filename: `${line.lineId}.jpg`,
           pictureId,
@@ -157,23 +172,43 @@ const uploadPhotos = async (
           longitude: line.longitude,
           capturedAt: line.capturedAt
         })
-        sent++
-        await log.progress('Photos téléversées', sent, items.length)
+        if (outcome === 'exists') {
+          // probably published by a previous run whose tracking line was not written: adopt it,
+          // but only once Panoramax confirms it is ours, otherwise retry on the next run
+          const existing = await client.findOwnPicture(pictureId)
+          if (existing) {
+            results.set(line.lineId, { status: 'ready', itemId: pictureId, collectionId: existing.collection })
+            await deleteReplaced(context, client, item, pictureId)
+          } else {
+            const error = 'photo déjà présente sur Panoramax mais non confirmée (en cours de traitement ou appartenant à un autre compte)'
+            results.set(line.lineId, { status: 'error', error })
+            await log.error(`échec de l'envoi de la photo de la ligne ${line.lineId}`, error)
+          }
+        } else {
+          sent++
+        }
       } catch (err) {
         results.set(line.lineId, { status: 'error', error: errorMessage(err) })
         await log.error(`échec de l'envoi de la photo de la ligne ${line.lineId}`, errorMessage(err))
+      } finally {
+        await rm(filePath, { force: true })
       }
+      done++
+      await log.progress('Photos téléversées', done, items.length)
     }
+    if (!sent) return
     await client.completeUploadSet(uploadSetId)
     complete = true
   } finally {
     if (!complete) {
-      // lot non terminé : les photos ne sont pas publiées, on le supprime
+      // unfinished or empty upload set: its photos are not published, drop it
       await client.deleteUploadSet(uploadSetId).catch((err) => log.warning(`échec de la suppression du lot ${uploadSetId}`, errorMessage(err)))
     }
   }
 
   const uploadSet = await waitForUploadSet(context, client, uploadSetId)
+  // photos sent but not resolved: the next run gets a 409 on them and adopts them
+  if (isStopped()) return
   if (!uploadSet?.ready) await log.warning(`le lot ${uploadSetId} n'est pas prêt, les photos seront reprises à la prochaine exécution`)
 
   const files = await client.getUploadSetFiles(uploadSetId)
@@ -181,28 +216,32 @@ const uploadPhotos = async (
   const itemsByPictureId = await client.listUploadSetItems(uploadSet)
 
   for (const item of items) {
-    const { line, previous } = item
-    if (results.get(line.lineId)?.status === 'error') continue
+    const { line } = item
+    if (results.has(line.lineId)) continue
     const pictureId = pictureIdFor(sourceDatasetId, line)
     const rejection = filesByPictureId.get(pictureId)?.rejected
     let collectionId = itemsByPictureId.get(pictureId)
-    if (!collectionId) {
-      // reprise après interruption : l'identifiant déterministe peut déjà exister
-      const existing = await client.getPicture(pictureId).catch(() => undefined)
-      collectionId = existing?.collection
-    }
+    if (!collectionId) collectionId = (await client.findOwnPicture(pictureId))?.collection
     if (collectionId) {
       results.set(line.lineId, { status: 'ready', itemId: pictureId, collectionId })
-      if (previous?.panoramaItemId && previous.panoramaItemId !== pictureId && previous.panoramaCollectionId) {
-        await client.deletePicture(previous.panoramaCollectionId, previous.panoramaItemId)
-          .catch((err) => log.warning(`ancienne photo ${previous.panoramaItemId} non supprimée`, errorMessage(err)))
-      }
+      await deleteReplaced(context, client, item, pictureId)
     } else {
       const error = rejection?.message ?? rejection?.reason ?? (uploadSet?.ready ? 'photo introuvable après traitement' : 'traitement encore en cours côté Panoramax')
+      // no id recorded on a doubt: the next run gets a 409 and adopts it once confirmed
       results.set(line.lineId, { status: 'error', error })
       await log.error(`échec de l'envoi de la photo de la ligne ${line.lineId}`, error)
     }
   }
+}
+
+/** Delete the picture replaced by a new version of the same line. */
+const deleteReplaced = async (context: ProcessingContext<ProcessingConfig>, client: PanoramaxClient, item: UploadItem, pictureId: string): Promise<void> => {
+  const { previous } = item
+  if (!previous?.panoramaItemId || previous.panoramaItemId === pictureId) return
+  const collectionId = previous.panoramaCollectionId ?? (await client.getPicture(previous.panoramaItemId).catch(() => undefined))?.collection
+  if (!collectionId) return
+  await client.deletePicture(collectionId, previous.panoramaItemId)
+    .catch((err) => context.log.warning(`ancienne photo ${previous.panoramaItemId} non supprimée`, errorMessage(err)))
 }
 
 const waitForUploadSet = async (context: ProcessingContext<ProcessingConfig>, client: PanoramaxClient, uploadSetId: string): Promise<UploadSet | undefined> => {
@@ -226,6 +265,7 @@ const patchPhotos = async (
 ): Promise<void> => {
   const { log } = context
   let patched = 0
+  await log.task('Photos mises à jour')
   for (const { line, mapping } of items) {
     if (isStopped()) return
     try {
@@ -251,6 +291,7 @@ const deletePhotos = async (
 ): Promise<void> => {
   const { log } = context
   let deleted = 0
+  await log.task('Photos supprimées')
   for (const row of items) {
     if (isStopped()) return
     try {
@@ -294,12 +335,13 @@ const persistMapping = async (
     if (!result) continue
     const previous = previousByLine.get(line.lineId)
     if (result.status === 'error' && previous?._id) {
-      // on conserve la ligne de suivi précédente : la photo déjà en ligne reste la référence
+      // keep the previous tracking line: the photo already online stays the reference
       continue
     }
     actions.push({
-      _action: previous?._id ? 'update' : 'create',
-      ...(previous?._id ? { _id: previous._id } : {}),
+      // a known _id makes the write idempotent, so it can be retried safely
+      _action: 'createOrUpdate',
+      _id: previous?._id ?? line.lineId,
       lineId: line.lineId,
       photoRef: line.photoRef,
       latitude: line.latitude,

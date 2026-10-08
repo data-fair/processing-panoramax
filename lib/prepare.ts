@@ -2,7 +2,7 @@ import type { PrepareFunction } from '@data-fair/lib-common-types/processings.js
 import type { ProcessingConfig } from '#types/processingConfig/index.ts'
 
 /**
- * Le jeton Panoramax est sorti de la configuration pour être stocké dans les secrets du traitement.
+ * Move the Panoramax token out of the configuration into the processing's secrets.
  */
 const prepare: PrepareFunction<ProcessingConfig> = async ({ processingConfig, secrets }) => {
   const token = processingConfig.panoramaxToken

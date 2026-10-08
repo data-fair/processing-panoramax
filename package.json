@@ -34,12 +34,14 @@
     "@data-fair/lib-common-types": "^1.20.6",
     "@data-fair/lib-processing-dev": "^0.3.0",
     "@data-fair/lib-types-builder": "^1.7.0",
+    "@data-fair/lib-utils": "^1.14.0",
     "@types/node": "^25.5.0",
+    "axios": "^1.20.0",
     "debug": "^4.4.0",
     "eslint": "^9.26.0",
     "husky": "^9.1.7",
-    "nock": "^14.0.10",
     "neostandard": "^0.12.1",
+    "nock": "^14.0.10",
     "typescript": "^5.9.3"
   },
   "dependencies": {
@@ -50,7 +52,7 @@
     "./lib/**/*"
   ],
   "relativeDependencies": {
-    "@data-fair/lib-common-types": "../lib/packages/common-types",
-    "@data-fair/lib-processing-dev": "../lib/packages/processing-dev"
+    "@data-fair/lib-common-types": "../../lib/packages/common-types",
+    "@data-fair/lib-processing-dev": "../../lib/packages/processing-dev"
   }
 }

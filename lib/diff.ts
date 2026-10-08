@@ -1,11 +1,11 @@
 /**
- * Logique pure de comparaison entre les photos du jeu source et le jeu de suivi.
- * Aucun appel réseau ici, tout est testable.
+ * Pure comparison between the photos of the source dataset and the tracking dataset.
+ * No network call here, everything is testable.
  */
 
 export type MappingStatus = 'ready' | 'error'
 
-/** Une ligne du jeu de suivi (une photo synchronisée). */
+/** A line of the tracking dataset (one synchronized photo). */
 export interface MappingRow {
   _id?: string
   lineId: string
@@ -20,7 +20,7 @@ export interface MappingRow {
   syncedAt?: string
 }
 
-/** Une ligne du jeu source portant éventuellement une photo. */
+/** A line of the source dataset, possibly carrying a photo. */
 export interface SourcePhotoLine {
   lineId: string
   photoRef: string | null
@@ -29,7 +29,7 @@ export interface SourcePhotoLine {
   capturedAt?: string
 }
 
-/** Une ligne source exploitable : photo présente et position connue. */
+/** A usable source line: photo present and position known. */
 export interface SyncLine extends SourcePhotoLine {
   photoRef: string
   latitude: number
@@ -63,11 +63,11 @@ const positionChanged = (row: MappingRow, line: SyncLine): boolean =>
   Math.abs(row.longitude - line.longitude) > 1e-9
 
 /**
- * Compare l'état voulu (lignes source) à l'état connu (jeu de suivi).
- * - `toUpload` : photo nouvelle, remplacée, ou dont la synchronisation précédente a échoué
- * - `toPatch` : même photo, position ou date modifiée
- * - `toDelete` : ligne source disparue ou photo retirée
- * - `skipped` : photo présente mais position inexploitable (on ne touche à rien)
+ * Compare the wanted state (source lines) with the known state (tracking dataset).
+ * - `toUpload`: new or replaced photo, or one whose previous synchronization failed
+ * - `toPatch`: same photo, position or date changed
+ * - `toDelete`: source line gone or photo removed
+ * - `skipped`: photo present but no usable position (left untouched)
  */
 export const diffLines = (sourceLines: SourcePhotoLine[], mapping: MappingRow[]): SyncDiff => {
   const sourceById = new Map(sourceLines.map(line => [line.lineId, line]))

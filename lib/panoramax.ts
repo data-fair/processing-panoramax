@@ -1,6 +1,8 @@
 import type { AxiosInstance } from 'axios'
+import type { LogFunctions } from '@data-fair/lib-common-types/processings.js'
 import FormData from 'form-data'
 import { createReadStream } from 'node:fs'
+import { withRetry } from './retry.ts'
 
 const USER_AGENT = 'data-fair-processing-panoramax'
 const REQUEST_TIMEOUT = 30000
@@ -30,17 +32,19 @@ const getFormLength = (form: FormData): Promise<number> => new Promise((resolve,
 })
 
 /**
- * Client minimal de l'API Panoramax (téléversement par lots, collections, suppression).
+ * Minimal Panoramax API client (upload sets, collections, deletion).
  */
 export class PanoramaxClient {
   private axios: AxiosInstance
   private baseUrl: string
   private token: string
+  private log: Pick<LogFunctions, 'warning'>
 
-  constructor (axios: AxiosInstance, baseUrl: string, token: string) {
+  constructor (axios: AxiosInstance, baseUrl: string, token: string, log: Pick<LogFunctions, 'warning'>) {
     this.axios = axios
     this.baseUrl = baseUrl.replace(/\/+$/, '')
     this.token = token
+    this.log = log
   }
 
   private options (extra: any = {}): any {
@@ -51,8 +55,44 @@ export class PanoramaxClient {
     }
   }
 
+  private accountId?: Promise<string>
+
+  /** Id of the account the token belongs to (fetched once). */
+  private getAccountId (): Promise<string> {
+    this.accountId ??= this.axios.get(`${this.baseUrl}/api/users/me`, this.options()).then(res => {
+      if (!res.data?.id) throw new Error('réponse inattendue de Panoramax pour le compte courant')
+      return String(res.data.id)
+    }).catch(err => {
+      this.accountId = undefined
+      throw err
+    })
+    return this.accountId
+  }
+
+  /**
+   * Return the picture only when Panoramax positively confirms it: found (200), same id, in a
+   * collection, and produced by the token's account. Any error, 102 (still processing), 404 or
+   * missing data gives undefined, so a picture is never adopted on a doubt.
+   */
+  async findOwnPicture (pictureId: string): Promise<PanoramaxPicture | undefined> {
+    try {
+      const accountId = await this.getAccountId()
+      const res = await this.axios.get(`${this.baseUrl}/api/pictures/${pictureId}`, this.options())
+      const item = res.data
+      const providers: any[] = item?.providers ?? item?.properties?.providers ?? []
+      const owned = providers.some(provider => provider?.roles?.includes('producer') && String(provider.id) === accountId)
+      if (res.status === 200 && item?.id === pictureId && typeof item.collection === 'string' && item.collection && owned) {
+        return { id: item.id, collection: item.collection }
+      }
+    } catch {
+      // fail closed: the line stays in error and is retried on the next run
+    }
+    return undefined
+  }
+
   async createUploadSet (body: Record<string, unknown>): Promise<string> {
-    const res = await this.axios.post(`${this.baseUrl}/api/upload_sets`, body, this.options({ headers: { 'Content-Type': 'application/json' } }))
+    // not idempotent: only retried on 429
+    const res = await withRetry(() => this.axios.post(`${this.baseUrl}/api/upload_sets`, body, this.options({ headers: { 'Content-Type': 'application/json' } })), this.log, 'Panoramax')
     const id = res.data?.id
     if (!id) throw new Error('réponse inattendue de Panoramax à la création du lot de photos')
     return id
@@ -62,6 +102,13 @@ export class PanoramaxClient {
     await this.axios.delete(`${this.baseUrl}/api/upload_sets/${id}`, this.options())
   }
 
+  /**
+   * Send one picture with its preassigned id. Returns 'exists' when Panoramax may already hold this
+   * very picture: it answers 409 synchronously on a `picture_id` conflict, and on a file whose
+   * content was already uploaded (API_ACCEPT_DUPLICATE=false, the default). The caller must confirm
+   * it with findOwnPicture before adopting it. Any other 409 (same content already uploaded as
+   * another picture) is rethrown.
+   */
   async addFile (uploadSetId: string, file: {
     path: string
     filename: string
@@ -69,24 +116,38 @@ export class PanoramaxClient {
     latitude: number
     longitude: number
     capturedAt?: string
-  }): Promise<void> {
-    const form = new FormData()
-    form.append('file', createReadStream(file.path), { filename: file.filename, contentType: 'image/jpeg' })
-    form.append('picture_id', file.pictureId)
-    form.append('override_latitude', String(file.latitude))
-    form.append('override_longitude', String(file.longitude))
-    if (file.capturedAt) form.append('override_capture_time', file.capturedAt)
-    const contentLength = await getFormLength(form)
-    await this.axios.post(`${this.baseUrl}/api/upload_sets/${uploadSetId}/files`, form, this.options({
-      headers: { ...form.getHeaders(), 'content-length': contentLength },
-      timeout: UPLOAD_TIMEOUT,
-      maxBodyLength: Infinity,
-      maxContentLength: Infinity
-    }))
+  }): Promise<'sent' | 'exists'> {
+    const send = async () => {
+      const form = new FormData()
+      form.append('file', createReadStream(file.path), { filename: file.filename, contentType: 'image/jpeg' })
+      form.append('picture_id', file.pictureId)
+      form.append('override_latitude', String(file.latitude))
+      form.append('override_longitude', String(file.longitude))
+      if (file.capturedAt) form.append('override_capture_time', file.capturedAt)
+      const contentLength = await getFormLength(form)
+      return this.axios.post(`${this.baseUrl}/api/upload_sets/${uploadSetId}/files`, form, this.options({
+        headers: { ...form.getHeaders(), 'content-length': contentLength },
+        timeout: UPLOAD_TIMEOUT,
+        maxBodyLength: Infinity,
+        maxContentLength: Infinity
+      }))
+    }
+    try {
+      // a retry after a lost response gets a 409 on the same picture, handled below
+      await withRetry(send, this.log, 'Panoramax', true)
+      return 'sent'
+    } catch (err: any) {
+      if ((err.status ?? err.response?.status) !== 409) throw err
+      const data = err.data ?? err.response?.data
+      const existing: { existing_item_id?: string }[] | undefined = data?.upload_sets ??
+        (data?.existing_item ? [{ existing_item_id: data.existing_item.id }] : undefined)
+      if (!existing || existing.some(item => item.existing_item_id === file.pictureId)) return 'exists'
+      throw err
+    }
   }
 
   async completeUploadSet (id: string): Promise<void> {
-    await this.axios.post(`${this.baseUrl}/api/upload_sets/${id}/complete`, undefined, this.options())
+    await withRetry(() => this.axios.post(`${this.baseUrl}/api/upload_sets/${id}/complete`, undefined, this.options()), this.log, 'Panoramax', true)
   }
 
   async getUploadSet (id: string): Promise<UploadSet> {
@@ -99,7 +160,7 @@ export class PanoramaxClient {
     return res.data?.files ?? []
   }
 
-  /** Associe chaque identifiant de photo téléversée à sa collection Panoramax. */
+  /** Map each uploaded picture id to its Panoramax collection. */
   async listUploadSetItems (uploadSet: UploadSet | undefined): Promise<Map<string, string>> {
     const items = new Map<string, string>()
     for (const collection of uploadSet?.associated_collections ?? []) {
@@ -124,7 +185,7 @@ export class PanoramaxClient {
     return pictures
   }
 
-  /** Retourne la photo si elle est prête, undefined si elle est en cours de traitement ou absente. */
+  /** Return the picture if it is ready, undefined if it is being processed or missing. */
   async getPicture (pictureId: string): Promise<PanoramaxPicture | undefined> {
     const res = await this.axios.get(`${this.baseUrl}/api/pictures/${pictureId}`, this.options({
       validateStatus: (status: number) => status === 200 || status === 102 || status === 404
@@ -134,7 +195,7 @@ export class PanoramaxClient {
   }
 
   async patchPicture (pictureId: string, body: { latitude: number, longitude: number, capture_time?: string }): Promise<void> {
-    await this.axios.patch(`${this.baseUrl}/api/pictures/${pictureId}`, body, this.options({ headers: { 'Content-Type': 'application/json' } }))
+    await withRetry(() => this.axios.patch(`${this.baseUrl}/api/pictures/${pictureId}`, body, this.options({ headers: { 'Content-Type': 'application/json' } })), this.log, 'Panoramax', true)
   }
 
   async deletePicture (collectionId: string, pictureId: string): Promise<void> {

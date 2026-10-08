@@ -1,13 +1,13 @@
 # processing-panoramax
 
-Traitement Data Fair qui synchronise les photos géolocalisées d'un jeu de données éditable (REST) vers une instance [Panoramax](https://panoramax.fr/).
+Data Fair processing that synchronizes the geolocated photos of an editable (REST) dataset to a [Panoramax](https://panoramax.fr/) instance.
 
-- Les lignes du jeu source dont le champ pièce jointe porte le concept `http://schema.org/DigitalDocument` sont envoyées comme photos Panoramax, avec leur position (géométrie ou champs latitude/longitude) et éventuellement leur date de prise de vue.
-- Un jeu de données de suivi est créé automatiquement : il contient une ligne par photo (identifiant de ligne source, référence de la pièce jointe, identifiant et collection Panoramax, statut, erreur).
-- Les photos modifiées sont remplacées, les photos dont la ligne a été supprimée sont supprimées de Panoramax.
-- L'exécution est idempotente : les identifiants Panoramax sont dérivés de façon déterministe de la ligne et de la version de la pièce jointe.
+- Lines of the source dataset whose attachment column carries the `http://schema.org/DigitalDocument` concept are sent as Panoramax photos, with their position (geometry or latitude/longitude columns) and optionally their capture date.
+- A tracking dataset is created on the first run: one line per photo (source line id, attachment reference, Panoramax id and collection, status, error). Only a tracking dataset created by this processing for the same source dataset is accepted in update mode.
+- Changed photos are replaced, photos whose line was deleted are deleted from Panoramax. A run that would delete more than half of the published photos fails unless the "Allow mass deletions" option is enabled.
+- Runs can be repeated or interrupted: Panoramax ids are derived deterministically from the line and the attachment version, a photo Panoramax already holds is adopted once it confirms the picture belongs to the token's account, and the tracking dataset is written even when a run stops or fails midway.
 
-## Développement
+## Development
 
 ```sh
 npm install
@@ -16,4 +16,4 @@ npm run lint
 npm test
 ```
 
-Les tests s'exécutent sans instance externe : les appels data-fair et Panoramax sont simulés avec `nock`.
+Tests run without any external instance: data-fair and Panoramax calls are mocked with `nock`, following the real Panoramax responses (synchronous 409 on a picture id conflict or an already uploaded file).

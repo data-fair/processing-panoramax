@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto'
 
-/** Espace de noms fixe du plugin, utilisé pour dériver des identifiants Panoramax déterministes. */
+/** Fixed namespace of the plugin, used to derive deterministic Panoramax ids. */
 const NAMESPACE = '8b9b1c5e-2c47-4f1a-9c28-52a2c2f5d0b6'
 
 /**
- * UUID v5 (SHA-1, RFC 4122). Permet de retrouver le même identifiant Panoramax
- * pour une même ligne et une même version de photo, sans stocker de correspondance.
+ * UUID v5 (SHA-1, RFC 4122). Gives back the same Panoramax id
+ * for the same line and photo version, without storing a mapping.
  */
 export const uuidv5 = (name: string, namespace: string = NAMESPACE): string => {
   const ns = Buffer.from(namespace.replace(/-/g, ''), 'hex')

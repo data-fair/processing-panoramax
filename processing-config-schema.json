@@ -12,12 +12,15 @@
   "required": ["datasetMode", "sourceDataset", "panoramaxUrl", "panoramaxToken"],
   "allOf": [
     {
-      "title": "Jeu de données source",
+      "title": "Source dataset",
+      "x-i18n-title": { "fr": "Jeu de données source" },
       "properties": {
         "sourceDataset": {
           "type": "object",
-          "title": "Jeu de données source",
-          "description": "Jeu de données éditable (REST) contenant les photos géolocalisées à synchroniser.",
+          "title": "Source dataset",
+          "x-i18n-title": { "fr": "Jeu de données source" },
+          "description": "Editable (REST) dataset holding the geolocated photos to synchronize.",
+          "x-i18n-description": { "fr": "Jeu de données éditable (REST) contenant les photos géolocalisées à synchroniser." },
           "required": ["id"],
           "layout": {
             "getItems": {
@@ -29,19 +32,23 @@
             }
           },
           "properties": {
-            "id": { "type": "string", "title": "Identifiant" },
-            "title": { "type": "string", "title": "Titre" }
+            "id": { "type": "string", "title": "Identifier", "x-i18n-title": { "fr": "Identifiant" } },
+            "title": { "type": "string", "title": "Title", "x-i18n-title": { "fr": "Titre" } }
           }
         },
         "photoField": {
           "type": "string",
-          "title": "Colonne photo",
-          "description": "Colonne contenant la pièce jointe (concept `DigitalDocument`). Laissez vide pour détecter automatiquement la première colonne de ce type."
+          "title": "Photo column",
+          "x-i18n-title": { "fr": "Colonne photo" },
+          "description": "Column holding the attachment (`DigitalDocument` concept). Leave empty to use the first column of this kind.",
+          "x-i18n-description": { "fr": "Colonne contenant la pièce jointe (concept `DigitalDocument`). Laissez vide pour détecter automatiquement la première colonne de ce type." }
         },
         "dateField": {
           "type": "string",
-          "title": "Colonne date de prise de vue",
-          "description": "Optionnel. Colonne contenant la date et l'heure de prise de vue (format ISO 8601). Sans elle, Panoramax utilise la date EXIF de la photo."
+          "title": "Capture date column",
+          "x-i18n-title": { "fr": "Colonne date de prise de vue" },
+          "description": "Optional. Column holding the capture date and time (ISO 8601). Without it, Panoramax uses the photo's EXIF date.",
+          "x-i18n-description": { "fr": "Optionnel. Colonne contenant la date et l'heure de prise de vue (format ISO 8601). Sans elle, Panoramax utilise la date EXIF de la photo." }
         }
       }
     },
@@ -51,14 +58,18 @@
       "properties": {
         "panoramaxUrl": {
           "type": "string",
-          "title": "URL de l'instance",
-          "description": "URL de base de l'instance Panoramax, sans `/api`.",
+          "title": "Instance URL",
+          "x-i18n-title": { "fr": "URL de l'instance" },
+          "description": "Base URL of the Panoramax instance, without `/api`.",
+          "x-i18n-description": { "fr": "URL de base de l'instance Panoramax, sans `/api`." },
           "examples": ["https://panoramax.ign.fr"]
         },
         "panoramaxToken": {
           "type": "string",
-          "title": "Jeton d'accès",
-          "description": "Jeton JWT d'un compte autorisé à téléverser des photos sur l'instance. Il est stocké dans les secrets du traitement à l'enregistrement de la configuration.",
+          "title": "Access token",
+          "x-i18n-title": { "fr": "Jeton d'accès" },
+          "description": "JWT token of an account allowed to upload photos to the instance. It is moved to the processing's secrets when the configuration is saved.",
+          "x-i18n-description": { "fr": "Jeton JWT d'un compte autorisé à téléverser des photos sur l'instance. Il est stocké dans les secrets du traitement à l'enregistrement de la configuration." },
           "layout": {
             "props": {
               "type": "password",
@@ -68,44 +79,62 @@
         },
         "visibility": {
           "type": "string",
-          "title": "Visibilité des photos",
-          "description": "Visibilité appliquée au lot de photos téléversées. `Propriétaire uniquement` permet de masquer les photos au public.",
+          "title": "Photo visibility",
+          "x-i18n-title": { "fr": "Visibilité des photos" },
+          "description": "Visibility of the uploaded photos. `Owner only` hides them from the public.",
+          "x-i18n-description": { "fr": "Visibilité appliquée au lot de photos téléversées. `Propriétaire uniquement` permet de masquer les photos au public." },
           "default": "anyone",
           "oneOf": [
-            { "const": "anyone", "title": "Tout le monde" },
-            { "const": "logged-only", "title": "Utilisateurs connectés" },
-            { "const": "owner-only", "title": "Propriétaire uniquement" }
+            { "const": "anyone", "title": "Anyone", "x-i18n-title": { "fr": "Tout le monde" } },
+            { "const": "logged-only", "title": "Logged-in users", "x-i18n-title": { "fr": "Utilisateurs connectés" } },
+            { "const": "owner-only", "title": "Owner only", "x-i18n-title": { "fr": "Propriétaire uniquement" } }
           ]
+        },
+        "allowMassDeletion": {
+          "type": "boolean",
+          "title": "Allow mass deletions",
+          "x-i18n-title": { "fr": "Autoriser les suppressions massives" },
+          "description": "As a safeguard, a run that would delete from Panoramax more than half of the published photos (beyond 10) fails without changing anything: it usually means the source dataset was emptied or the photo column is wrong. Enable this option to confirm these deletions, then disable it.",
+          "x-i18n-description": { "fr": "Par sécurité, une exécution qui supprimerait de Panoramax plus de la moitié des photos publiées (au-delà de 10) échoue sans rien modifier : c'est en général le signe d'un jeu source vidé ou d'une mauvaise colonne photo. Activez cette option pour confirmer ces suppressions, puis désactivez-la." },
+          "default": false
         }
       }
     },
     {
-      "title": "Jeu de suivi",
+      "title": "Tracking dataset",
+      "x-i18n-title": { "fr": "Jeu de suivi" },
       "default": {
         "datasetMode": "create"
       },
       "oneOf": [
         {
-          "title": "Créer le jeu de suivi",
+          "title": "Create the tracking dataset",
+          "x-i18n-title": { "fr": "Créer le jeu de suivi" },
           "required": ["datasetMode", "datasetTitle"],
           "properties": {
             "datasetMode": { "type": "string", "const": "create", "title": "Action" },
             "datasetTitle": {
               "type": "string",
-              "title": "Titre du jeu de suivi à créer",
+              "title": "Title of the tracking dataset to create",
+              "x-i18n-title": { "fr": "Titre du jeu de suivi à créer" },
               "default": "Suivi Panoramax",
-              "description": "Le jeu de suivi contient l'état de la synchronisation (une ligne par photo). Il est créé à la première exécution, puis le traitement bascule en mode mise à jour et le réutilise à chaque exécution suivante."
+              "description": "The tracking dataset holds the synchronization state (one line per photo). It is created on the first run, then the processing switches to update mode and reuses it on every following run.",
+              "x-i18n-description": { "fr": "Le jeu de suivi contient l'état de la synchronisation (une ligne par photo). Il est créé à la première exécution, puis le traitement bascule en mode mise à jour et le réutilise à chaque exécution suivante." }
             }
           }
         },
         {
-          "title": "Mettre à jour le jeu de suivi",
+          "title": "Update the tracking dataset",
+          "x-i18n-title": { "fr": "Mettre à jour le jeu de suivi" },
           "required": ["datasetMode", "dataset"],
           "properties": {
             "datasetMode": { "type": "string", "const": "update", "title": "Action" },
             "dataset": {
               "type": "object",
-              "title": "Jeu de suivi",
+              "title": "Tracking dataset",
+              "x-i18n-title": { "fr": "Jeu de suivi" },
+              "description": "Only a tracking dataset created by this processing for the same source dataset is accepted.",
+              "x-i18n-description": { "fr": "Seul un jeu de suivi créé par ce traitement pour le même jeu source est accepté." },
               "required": ["id"],
               "layout": {
                 "getItems": {
@@ -117,8 +146,8 @@
                 }
               },
               "properties": {
-                "id": { "type": "string", "title": "Identifiant" },
-                "title": { "type": "string", "title": "Titre" }
+                "id": { "type": "string", "title": "Identifier", "x-i18n-title": { "fr": "Identifiant" } },
+                "title": { "type": "string", "title": "Title", "x-i18n-title": { "fr": "Titre" } }
               }
             }
           }
