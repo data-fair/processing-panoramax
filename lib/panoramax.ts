@@ -181,6 +181,10 @@ export class PanoramaxClient {
       }
       const next = (res.data?.links ?? []).find((link: any) => link.rel === 'next')
       url = next?.href ? new URL(next.href, `${this.baseUrl}/`).toString() : undefined
+      // the next link comes from the remote server, the token is only sent to the configured instance
+      if (url && new URL(url).origin !== new URL(this.baseUrl).origin) {
+        throw new Error(`lien de page suivante inattendu (${url}), il ne correspond pas à l'instance Panoramax configurée`)
+      }
     }
     return pictures
   }
