@@ -2,6 +2,7 @@ import type { AxiosInstance } from 'axios'
 import { createWriteStream } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
 import type { SourcePhotoLine } from './diff.ts'
+import { readAllLines } from './lines.ts'
 
 // geographic concepts recognized in a data-fair dataset schema
 export const DIGITAL_DOCUMENT_REF = 'http://schema.org/DigitalDocument'
@@ -57,15 +58,7 @@ export const findSourceFields = (dataset: any, config: { photoField?: string, da
 export const readSourceLines = async (axios: AxiosInstance, datasetId: string, fields: SourceFields): Promise<SourcePhotoLine[]> => {
   const select = ['_id', fields.attachment, fields.geometry, fields.geometry ? '_geoshape' : undefined, fields.lat, fields.lon, fields.latLon, fields.date]
     .filter((key): key is string => !!key)
-  let url: string | undefined = `api/v1/datasets/${datasetId}/lines?size=1000&select=${encodeURIComponent(select.join(','))}`
-
-  const lines: SourcePhotoLine[] = []
-  while (url) {
-    const res: any = await axios.get(url)
-    for (const row of res.data?.results ?? []) lines.push(toSourceLine(row, fields))
-    url = res.data?.next
-  }
-  return lines
+  return (await readAllLines(axios, datasetId, select)).map(row => toSourceLine(row, fields))
 }
 
 const toSourceLine = (row: any, fields: SourceFields): SourcePhotoLine => {

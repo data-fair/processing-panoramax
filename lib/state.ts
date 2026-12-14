@@ -2,6 +2,7 @@ import type { AxiosInstance } from 'axios'
 import type { LogFunctions } from '@data-fair/lib-common-types/processings.js'
 import type { MappingRow } from './diff.ts'
 import { withRetry } from './retry.ts'
+import { readAllLines } from './lines.ts'
 
 export const COMPANION_EXTRAS_KEY = 'panoramaxSync'
 
@@ -59,16 +60,8 @@ export const getCompanion = async (axios: AxiosInstance, id: string, sourceDatas
 }
 
 /** Read every tracking line, page by page. */
-export const readMapping = async (axios: AxiosInstance, companionId: string): Promise<MappingRow[]> => {
-  let url: string | undefined = `api/v1/datasets/${companionId}/lines?size=1000`
-  const rows: MappingRow[] = []
-  while (url) {
-    const res: any = await axios.get(url)
-    for (const row of res.data?.results ?? []) rows.push(row as MappingRow)
-    url = res.data?.next
-  }
-  return rows
-}
+export const readMapping = async (axios: AxiosInstance, companionId: string): Promise<MappingRow[]> =>
+  await readAllLines(axios, companionId) as MappingRow[]
 
 export interface MappingAction {
   _action: 'createOrUpdate' | 'delete'
