@@ -1,6 +1,6 @@
 {
   "name": "@data-fair/processing-panoramax",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Synchronise les photos géolocalisées d'un jeu de données Data Fair éditable vers une instance Panoramax.",
   "main": "index.ts",
   "type": "module",
